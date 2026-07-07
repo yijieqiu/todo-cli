@@ -1,0 +1,177 @@
+# Design: `todo` — a fast personal task tracker
+
+**Date:** 2026-07-07
+**Status:** Approved design, pending implementation plan
+
+## Purpose
+
+A lightweight, portable CLI for capturing tasks quickly, prioritizing them ad-hoc,
+and surfacing the top N highest-priority tasks (default N=3). Optimized for speed of
+capture, hand-editable storage, and frictionless duplication to a second machine
+(e.g. work). Functionality is prioritized over UI; the tool is expected to evolve
+through experimentation, so the initial version stays deliberately small.
+
+## Non-goals (v1, YAGNI)
+
+Recurring tasks, subtasks, multiple tags per task, numeric priority scores,
+multi-list or cross-machine data sync, reminders/notifications, an ambient
+menu-bar/always-on display, a trash bin / undo for deletions, and archiving beyond a
+simple bulk clear. All remain reachable later thanks to the storage interface and
+stable task IDs.
+
+## Guiding decisions (with rationale)
+
+- **Storage: JSON behind a thin interface.** Hand-editable and git-diffable now, with a
+  clean upgrade path to SQLite if real relational needs (projects table, tags, recurring
+  rules) ever appear. At personal-todo scale (tens to low hundreds of tasks, one writer),
+  relational-DB benefits do not cash out, and a binary DB would fight the "review/edit as
+  text" requirement.
+- **Runtime: Python 3 (stdlib only).** Preinstalled on macOS and Linux, fast cold start,
+  zero-dependency single-file distribution. Chosen as a *reversible prototype* decision —
+  the flow/UX can migrate to another language later, made easier by the storage interface.
+- **Prioritization: editor reorder (rebase-style).** Reuses existing editor skills, needs
+  no custom TUI, and aligns with text-file ergonomics.
+- **Capture: inline shorthand + explicit flags (hybrid).** Shorthand for the fast 90% case
+  (Alfred-safe), flags as the unambiguous escape hatch for titles that legitimately contain
+  `#` or `@`.
+
+## Architecture
+
+Single-file Python CLI (`todo.py`, zero third-party deps), layered so each unit has one
+responsibility and can be tested in isolation.
+
+```
+Alfred workflow ─┐
+                 ├─►  CLI (argparse)  ──►  core logic  ──►  Storage interface  ──►  tasks.json
+Terminal ────────┘     (parse args,      (four flows,      (JSON impl today,        done.json
+                        format output)    shorthand parser)  SQLite tomorrow)
+```
+
+- **CLI layer** — argument parsing and output formatting. Thin.
+- **Core logic** — the four flows (capture, prioritize, display, complete) plus the
+  shorthand parser and date parser. Pure functions where practical.
+- **Storage interface** — a `Storage` class with:
+  `add()`, `list_incomplete()`, `list_all()`, `get()`, `reorder()`, `complete()`,
+  `remove()`, `update()`, `clear_done()`. JSON implementation today; a future SQLite
+  backend changes only this file and must pass the same test suite.
+
+## Data model
+
+Each task is an object; in `tasks.json` the **array order is the priority** (index 0 =
+highest).
+
+```json
+{
+  "id": "a1b2c3",                    // stable 6-char slug, immutable
+  "title": "Ship deploy script",
+  "project": "work",                 // nullable
+  "due": "2026-07-10",               // nullable, ISO date (YYYY-MM-DD)
+  "created_at": "2026-07-07T09:15:00",
+  "completed_at": null               // set when moved to done.json
+}
+```
+
+### Files (under `~/.todo/`, overridable via `$TODO_HOME`)
+
+- `tasks.json` — active (incomplete) tasks only; array order = priority.
+- `done.json` — completed tasks, append-only; each has `completed_at` set.
+- `config.toml` — `top_n = 3`, optional `editor`, optional `date_format`.
+
+Splitting active from completed keeps the working list short and hand-editable, and makes
+"bulk clear completed" a truncation of one file.
+
+**Atomicity of completion:** `done` touches two files. Implementation order is
+**append to `done.json` first, then remove from `tasks.json`**, so a crash between writes
+yields a harmless duplicate (recoverable) rather than a lost task.
+
+## The four flows
+
+### Capture — `todo add "<text>" [--due <date>] [--project <name>]`
+
+Inline shorthand parsed with safety rules:
+
+- `#word` → project; `@token` → due date **only if `@token` parses as a date**, otherwise
+  it is left in the title.
+- A token counts only when it is its own whitespace-delimited word.
+- `\#` / `\@` escape a literal `#` / `@` in the title.
+- Explicit flags override any inline value for the same field.
+- Dates accept ISO (`2026-07-10`), short (`jul10`), and a few natural words
+  (`today`, `tomorrow`) via a small hand-rolled stdlib parser.
+
+New tasks append to the **bottom** (lowest priority) until the next prioritize.
+
+Rationale for the hybrid: real titles contain `#`/`@` (e.g. "Review PR #482",
+"Ping @john"), so pure shorthand is ambiguous; flags provide a guaranteed-unambiguous path.
+Shell note: through Alfred the whole query arrives as one quoted argument, so `#`/`@` are
+shell-safe; when typing directly in a terminal, quote the argument.
+
+### Prioritize — `todo prioritize`
+
+Opens all incomplete tasks in `$EDITOR` as a rebase-style buffer, one task per line,
+each prefixed with its stable ID. The user rearranges lines (top = highest), saves, quits.
+
+- Reorder persists by matching IDs, not line text.
+- **Deleting a line deletes that task** (bulk equivalent of `rm`); a summary of applied
+  changes (reordered / deleted) prints after save.
+
+### Display — `todo` (bare) or `todo top [N]`
+
+Prints the first N incomplete tasks in priority order (default from config, N=3). Because
+the display is always "first N incomplete tasks," completing #1 automatically reveals what
+was #4 — no special state to track. The most recently shown list is cached so positional
+references resolve correctly.
+
+### Complete — `todo done <pos|id>`
+
+Marks a task accomplished: sets `completed_at` and moves it from `tasks.json` to
+`done.json`. `<pos>` resolves against the last-shown list; `<id>` is the stable slug.
+
+## Supporting commands
+
+- `todo list` — all incomplete tasks (not just top N).
+- `todo rm <pos|id>` — discard a task that is **no longer relevant**. Hard-deletes from
+  `tasks.json` after a confirmation prompt (`Delete "…"? [y/N]`). Does **not** archive to
+  `done.json` — it was never done. This is the single-task equivalent of deleting a line
+  in the prioritize buffer.
+- `todo edit <pos|id>` — open a single task in `$EDITOR` to change title/metadata.
+- `todo clear-done` — truncate `done.json` (bulk-remove completed history), with confirmation.
+
+**`done` vs `rm`** are intentionally distinct: `done` = accomplished (archived);
+`rm` = abandoned (deleted, no history).
+
+## Alfred integration (in scope for v1)
+
+An Alfred workflow, committed to the repo as both source and an importable
+`.alfredworkflow`, with two Script Filter keywords that shell out to `todo.py`:
+
+- `todo <text>` → runs `todo add "{query}"` (Alfred passes one quoted arg, so inline
+  `#`/`@` are shell-safe).
+- `top` → lists the top N; pressing Enter on a highlighted item runs `todo done <id>`.
+
+## Config & portability
+
+- Data and config live under `~/.todo/`, overridable via `$TODO_HOME`.
+- Setting up a second machine: copy `todo.py` (and optionally import the Alfred workflow),
+  ensure Python 3 is present (it is, on macOS/Linux), and symlink `todo` onto `$PATH`.
+  No install step, no dependencies.
+- Moving the data is copying the `~/.todo/` directory.
+
+## Testing
+
+Pytest against core logic and the storage interface:
+
+- Shorthand parser: project/due extraction, the `#482` / `@john` literal cases, escapes,
+  flag-override precedence.
+- Date parser: ISO, short, and natural-word inputs; invalid input left in title.
+- Reorder-by-ID correctness; line-deletion → task-deletion.
+- Top-N reveal behavior after completion.
+- `done` moves active→done with correct write ordering; `rm` hard-deletes without archiving;
+  `clear-done` truncates.
+- The `Storage` interface has its own suite so a future SQLite backend can be verified
+  against the same tests.
+
+## Future directions (enabled, not built)
+
+SQLite backend, projects/tags as first-class relations, recurring tasks, subtasks,
+soft-delete/undo, an ambient display surface, and a `todo archive` sweep. The storage
+interface and stable IDs are the seams that make these additive rather than rewrites.
