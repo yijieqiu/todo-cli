@@ -117,6 +117,10 @@ each prefixed with its stable ID. The user rearranges lines (top = highest), sav
 - Reorder persists by matching IDs, not line text.
 - **Deleting a line deletes that task** (bulk equivalent of `rm`); a summary of applied
   changes (reordered / deleted) prints after save.
+- **Abort semantics (git-rebase parity):** no changes are applied if the editor exits
+  non-zero (e.g. vim `:cq`), the saved buffer is empty, or any line's id is
+  unrecognized — a typo'd id must never silently delete the real task. Duplicate
+  lines dedupe (first occurrence wins) so a copy-paste cannot duplicate a task.
 
 ### Display — `todo` (bare) or `todo top [N]`
 
@@ -147,6 +151,7 @@ an archive, not an editing surface. Acting on an already-completed task reports
   recently completed task. Positions never apply — the done list is never displayed
   as a numbered list.
 - `todo edit <pos|id>` — open a single task in `$EDITOR` to change title/metadata.
+  Aborts with no changes if the editor exits non-zero.
 - `todo clear-done` — truncate `done.json` (bulk-remove completed history), with confirmation.
 
 **`done` vs `rm`** are intentionally distinct: `done` = accomplished (archived);
@@ -177,6 +182,8 @@ Pytest against core logic and the storage interface:
   flag-override precedence.
 - Date parser: ISO, short, and natural-word inputs; invalid input left in title.
 - Reorder-by-ID correctness; line-deletion → task-deletion.
+- Prioritize aborts leave tasks untouched: non-zero editor exit, empty buffer,
+  unknown id; duplicate lines dedupe.
 - Top-N reveal behavior after completion.
 - `done` moves active→done with correct write ordering; `rm` hard-deletes without archiving;
   `clear-done` truncates.
