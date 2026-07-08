@@ -15,8 +15,8 @@ through experimentation, so the initial version stays deliberately small.
 
 Recurring tasks, subtasks, multiple tags per task, numeric priority scores,
 multi-list or cross-machine data sync, reminders/notifications, an ambient
-menu-bar/always-on display, a trash bin / undo for deletions, and archiving beyond a
-simple bulk clear. All remain reachable later thanks to the storage interface and
+menu-bar/always-on display, a trash bin / undo for *deletions* (reversing a mistaken
+*completion* is in scope via `undone`), and archiving beyond a simple bulk clear. All remain reachable later thanks to the storage interface and
 stable task IDs.
 
 ## Guiding decisions (with rationale)
@@ -51,8 +51,9 @@ Terminal ────────┘     (parse args,      (four flows,      (JS
 - **Core logic** — the four flows (capture, prioritize, display, complete) plus the
   shorthand parser and date parser. Pure functions where practical.
 - **Storage interface** — a `Storage` class with:
-  `add()`, `list_incomplete()`, `list_all()`, `get()`, `reorder()`, `complete()`,
-  `remove()`, `update()`, `clear_done()`. JSON implementation today; a future SQLite
+  `add()`, `list_incomplete()`, `list_all()`, `get()`, `get_active()`, `reorder()`,
+  `complete()`, `uncomplete()`, `remove()`, `update()`, `clear_done()`. JSON
+  implementation today; a future SQLite
   backend changes only this file and must pass the same test suite.
 
 ## Data model
@@ -62,7 +63,7 @@ highest).
 
 ```json
 {
-  "id": "a1b2c3",                    // stable 6-char slug, immutable
+  "id": "a1b2c3",                    // stable 6-char slug, immutable, never all-digits
   "title": "Ship deploy script",
   "project": "work",                 // nullable
   "due": "2026-07-10",               // nullable, ISO date (YYYY-MM-DD)
@@ -75,14 +76,17 @@ highest).
 
 - `tasks.json` — active (incomplete) tasks only; array order = priority.
 - `done.json` — completed tasks, append-only; each has `completed_at` set.
-- `config.toml` — `top_n = 3`, optional `editor`, optional `date_format`.
+- `config.toml` — `top_n = 3`, optional `editor` (may be multi-word, e.g. `"code -w"`),
+  optional `date_format`.
 
 Splitting active from completed keeps the working list short and hand-editable, and makes
 "bulk clear completed" a truncation of one file.
 
-**Atomicity of completion:** `done` touches two files. Implementation order is
-**append to `done.json` first, then remove from `tasks.json`**, so a crash between writes
-yields a harmless duplicate (recoverable) rather than a lost task.
+**Atomicity of file moves:** any operation that moves a task between files writes the
+**destination first, then the source**, so a crash between writes yields a harmless
+duplicate (recoverable) rather than a lost task. `done` appends to `done.json` before
+removing from `tasks.json`; `undone` appends to `tasks.json` before removing from
+`done.json`.
 
 ## The four flows
 
@@ -126,6 +130,10 @@ references resolve correctly.
 Marks a task accomplished: sets `completed_at` and moves it from `tasks.json` to
 `done.json`. `<pos>` resolves against the last-shown list; `<id>` is the stable slug.
 
+References for `done`/`rm`/`edit` resolve against **active** tasks only — `done.json` is
+an archive, not an editing surface. Acting on an already-completed task reports
+"No such task"; a mistaken completion is reversed with `todo undone` (below).
+
 ## Supporting commands
 
 - `todo list` — all incomplete tasks (not just top N).
@@ -133,6 +141,11 @@ Marks a task accomplished: sets `completed_at` and moves it from `tasks.json` to
   `tasks.json` after a confirmation prompt (`Delete "…"? [y/N]`). Does **not** archive to
   `done.json` — it was never done. This is the single-task equivalent of deleting a line
   in the prioritize buffer.
+- `todo undone [id]` — restore a mistakenly-completed task: clears `completed_at` and
+  moves it from `done.json` back to the **bottom** of `tasks.json` (it re-enters the
+  unprioritized pool, like a fresh capture). With no argument, restores the most
+  recently completed task. Positions never apply — the done list is never displayed
+  as a numbered list.
 - `todo edit <pos|id>` — open a single task in `$EDITOR` to change title/metadata.
 - `todo clear-done` — truncate `done.json` (bulk-remove completed history), with confirmation.
 
@@ -167,6 +180,10 @@ Pytest against core logic and the storage interface:
 - Top-N reveal behavior after completion.
 - `done` moves active→done with correct write ordering; `rm` hard-deletes without archiving;
   `clear-done` truncates.
+- `undone` restores destination-first (append to active, then remove from done), clears
+  `completed_at`, lands at the bottom; no-arg restores the most recent completion.
+- Reference resolution ignores completed tasks; ids are never all-digits, so id and
+  positional refs cannot collide.
 - The `Storage` interface has its own suite so a future SQLite backend can be verified
   against the same tests.
 
