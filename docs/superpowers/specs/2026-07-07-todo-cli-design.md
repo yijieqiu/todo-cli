@@ -7,7 +7,7 @@
 
 A lightweight, portable CLI for capturing tasks quickly, prioritizing them ad-hoc,
 and surfacing the top N highest-priority tasks (default N=3). Optimized for speed of
-capture, hand-editable storage, and frictionless duplication to a second machine
+capture, text-based (reviewable, diffable) storage, and frictionless duplication to a second machine
 (e.g. work). Functionality is prioritized over UI; the tool is expected to evolve
 through experimentation, so the initial version stays deliberately small.
 
@@ -21,11 +21,13 @@ stable task IDs.
 
 ## Guiding decisions (with rationale)
 
-- **Storage: JSON behind a thin interface.** Hand-editable and git-diffable now, with a
-  clean upgrade path to SQLite if real relational needs (projects table, tags, recurring
-  rules) ever appear. At personal-todo scale (tens to low hundreds of tasks, one writer),
-  relational-DB benefits do not cash out, and a binary DB would fight the "review/edit as
-  text" requirement.
+- **Storage: JSON behind a thin interface, machine-owned.** Chosen for prototyping
+  simplicity: text-based (reviewable, git-diffable, trivially portable), with a clean
+  upgrade path to SQLite or another format if real relational needs ever appear. The
+  raw files are **not an editing surface**: enriching a task with context (links,
+  DRIs, docs) goes through the `edit` flow's `notes` section, and the tool guards
+  itself — a malformed file produces a clean one-line error (never a traceback) and
+  writes are atomic (temp file + rename). Hand-edits remain possible but unsupported.
 - **Runtime: Python 3 (stdlib only).** Preinstalled on macOS and Linux, fast cold start,
   zero-dependency single-file distribution. Chosen as a *reversible prototype* decision —
   the flow/UX can migrate to another language later, made easier by the storage interface.
@@ -67,6 +69,8 @@ highest).
   "title": "Ship deploy script",
   "project": "work",                 // nullable
   "due": "2026-07-10",               // nullable, ISO date (YYYY-MM-DD)
+  "notes": null,                     // nullable, free-form multi-line context
+                                     // (doc links, Slack threads, DRI/TL aliases)
   "created_at": "2026-07-07T09:15:00",
   "completed_at": null               // set when moved to done.json
 }
@@ -127,7 +131,8 @@ each prefixed with its stable ID. The user rearranges lines (top = highest), sav
 Prints the first N incomplete tasks in priority order (default from config, N=3). Because
 the display is always "first N incomplete tasks," completing #1 automatically reveals what
 was #4 — no special state to track. The most recently shown list is cached so positional
-references resolve correctly.
+references resolve correctly. Tasks with notes carry a `+notes` marker in list lines
+(the one-liners stay scannable); full content prints via `todo show <ref>`.
 
 ### Complete — `todo done <pos|id>`
 
@@ -150,8 +155,14 @@ an archive, not an editing surface. Acting on an already-completed task reports
   unprioritized pool, like a fresh capture). With no argument, restores the most
   recently completed task. Positions never apply — the done list is never displayed
   as a numbered list.
+- `todo show <pos|id>` — print one task in full: title, id, project, due, created, and
+  the complete notes block. The read-only companion to `edit`.
 - `todo edit <pos|id>` — open a single task in `$EDITOR` to change title/metadata.
-  Aborts with no changes if the editor exits non-zero.
+  The buffer ends with a consume-rest `notes:` section: everything below that line is
+  saved verbatim as free-form multi-line notes (links, DRI aliases, etc.) — no quoting
+  or escaping, since the buffer is plain text, not JSON. Aborts with no changes if the
+  editor exits non-zero. Notes are attached post-capture by design; `add` stays a fast
+  one-liner.
 - `todo clear-done` — truncate `done.json` (bulk-remove completed history), with confirmation.
 
 **`done` vs `rm`** are intentionally distinct: `done` = accomplished (archived);
@@ -191,6 +202,10 @@ Pytest against core logic and the storage interface:
   `completed_at`, lands at the bottom; no-arg restores the most recent completion.
 - Reference resolution ignores completed tasks; ids are never all-digits, so id and
   positional refs cannot collide.
+- Notes: edit-buffer consume-rest roundtrip (multi-line, colon-containing lines stay
+  verbatim), `+notes` marker in list lines, `show` output.
+- Robustness: a malformed `tasks.json`/`config.toml` yields a clean one-line error or
+  warning (no traceback); writes leave no temp files behind.
 - The `Storage` interface has its own suite so a future SQLite backend can be verified
   against the same tests.
 
