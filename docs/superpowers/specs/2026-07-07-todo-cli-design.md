@@ -33,9 +33,13 @@ stable task IDs.
   the flow/UX can migrate to another language later, made easier by the storage interface.
 - **Prioritization: editor reorder (rebase-style).** Reuses existing editor skills, needs
   no custom TUI, and aligns with text-file ergonomics.
-- **Capture: inline shorthand + explicit flags (hybrid).** Shorthand for the fast 90% case
-  (Alfred-safe), flags as the unambiguous escape hatch for titles that legitimately contain
-  `#` or `@`.
+- **Capture: verbatim title, flags-only metadata.** (Revised from an earlier hybrid
+  shorthand+flags design during plan review.) The capture text is the title, exactly as
+  typed — no `#`/`@` interpretation, no escape rules. Inline shorthand made real titles
+  ambiguous ("Review PR #482" silently became project `482`) and needed safety rules to
+  patch around; predictable capture beats saving a few keystrokes. Metadata comes from
+  `--project`/`--due`, or is attached later via `edit` — the same capture-fast,
+  enrich-later pattern as notes.
 
 ## Architecture
 
@@ -45,13 +49,13 @@ responsibility and can be tested in isolation.
 ```
 Alfred workflow ─┐
                  ├─►  CLI (argparse)  ──►  core logic  ──►  Storage interface  ──►  tasks.json
-Terminal ────────┘     (parse args,      (four flows,      (JSON impl today,        done.json
-                        format output)    shorthand parser)  SQLite tomorrow)
+Terminal ────────┘     (parse args,      (four flows, date   (JSON impl today,       done.json
+                        format output)    parse/validation)   SQLite tomorrow)
 ```
 
 - **CLI layer** — argument parsing and output formatting. Thin.
 - **Core logic** — the four flows (capture, prioritize, display, complete) plus the
-  shorthand parser and date parser. Pure functions where practical.
+  capture builder and date parser. Pure functions where practical.
 - **Storage interface** — a `Storage` class with:
   `add()`, `list_incomplete()`, `list_all()`, `get()`, `get_active()`, `reorder()`,
   `complete()`, `uncomplete()`, `remove()`, `update()`, `clear_done()`. JSON
@@ -96,22 +100,20 @@ removing from `tasks.json`; `undone` appends to `tasks.json` before removing fro
 
 ### Capture — `todo add "<text>" [--due <date>] [--project <name>]`
 
-Inline shorthand parsed with safety rules:
+The text is the title, **verbatim** — no inline parsing, no escape rules. Titles like
+"Review PR #482" or "Ping @john" are stored exactly as typed (leading/trailing
+whitespace trimmed, inner spacing preserved). Metadata is flags-only:
 
-- `#word` → project; `@token` → due date **only if `@token` parses as a date**, otherwise
-  it is left in the title.
-- A token counts only when it is its own whitespace-delimited word.
-- `\#` / `\@` escape a literal `#` / `@` in the title.
-- Explicit flags override any inline value for the same field.
-- Dates accept ISO (`2026-07-10`), short (`jul10`), and a few natural words
-  (`today`, `tomorrow`) via a small hand-rolled stdlib parser.
+- `--project <name>` sets the project.
+- `--due <date>` accepts ISO (`2026-07-10`), short (`jul10`), and a few natural words
+  (`today`, `tomorrow`) via a small hand-rolled stdlib parser, normalized to ISO on
+  storage. An unparseable date is a **hard error** (exit 1, nothing stored) — garbage
+  must never land in the `due` field.
 
 New tasks append to the **bottom** (lowest priority) until the next prioritize.
 
-Rationale for the hybrid: real titles contain `#`/`@` (e.g. "Review PR #482",
-"Ping @john"), so pure shorthand is ambiguous; flags provide a guaranteed-unambiguous path.
-Shell note: through Alfred the whole query arrives as one quoted argument, so `#`/`@` are
-shell-safe; when typing directly in a terminal, quote the argument.
+Through Alfred the whole query arrives as one quoted argument and becomes the title;
+project/due/notes are attached afterwards via `todo edit`.
 
 ### Prioritize — `todo prioritize`
 
@@ -160,9 +162,10 @@ an archive, not an editing surface. Acting on an already-completed task reports
 - `todo edit <pos|id>` — open a single task in `$EDITOR` to change title/metadata.
   The buffer ends with a consume-rest `notes:` section: everything below that line is
   saved verbatim as free-form multi-line notes (links, DRI aliases, etc.) — no quoting
-  or escaping, since the buffer is plain text, not JSON. Aborts with no changes if the
-  editor exits non-zero. Notes are attached post-capture by design; `add` stays a fast
-  one-liner.
+  or escaping, since the buffer is plain text, not JSON. The `due:` line accepts the
+  same date language as `--due` and is normalized to ISO; an unparseable date aborts
+  the whole edit with no changes. Aborts likewise if the editor exits non-zero. Notes
+  are attached post-capture by design; `add` stays a fast one-liner.
 - `todo clear-done` — truncate `done.json` (bulk-remove completed history), with confirmation.
 
 **`done` vs `rm`** are intentionally distinct: `done` = accomplished (archived);
@@ -173,8 +176,8 @@ an archive, not an editing surface. Acting on an already-completed task reports
 An Alfred workflow, committed to the repo as both source and an importable
 `.alfredworkflow`, with two Script Filter keywords that shell out to `todo.py`:
 
-- `todo <text>` → runs `todo add "{query}"` (Alfred passes one quoted arg, so inline
-  `#`/`@` are shell-safe).
+- `todo <text>` → runs `todo add "{query}"`; the query becomes the title verbatim
+  (metadata is attached later via `todo edit`).
 - `top` → lists the top N; pressing Enter on a highlighted item runs `todo done <id>`.
 
 ## Config & portability
@@ -189,9 +192,10 @@ An Alfred workflow, committed to the repo as both source and an importable
 
 Pytest against core logic and the storage interface:
 
-- Shorthand parser: project/due extraction, the `#482` / `@john` literal cases, escapes,
-  flag-override precedence.
-- Date parser: ISO, short, and natural-word inputs; invalid input left in title.
+- Capture: title stored verbatim (`#482` / `@john` intact); strict `--due` — an
+  unparseable date errors and stores nothing.
+- Date parser: ISO, short, and natural-word inputs; edit-buffer `due:` normalized to
+  ISO, unparseable values abort the edit.
 - Reorder-by-ID correctness; line-deletion → task-deletion.
 - Prioritize aborts leave tasks untouched: non-zero editor exit, empty buffer,
   unknown id; duplicate lines dedupe.
