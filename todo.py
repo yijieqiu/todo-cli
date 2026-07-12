@@ -6,7 +6,10 @@ import json
 import os
 import re
 import secrets
+import shlex
+import subprocess
 import sys
+import tempfile
 import tomllib
 from dataclasses import dataclass, asdict
 from datetime import date, datetime, timedelta
@@ -451,6 +454,102 @@ def _register_undone(sub):
 
 
 _SUBCOMMANDS.append(_register_undone)
+
+
+def open_in_editor(initial: str, config: Config, editor_fn=None) -> str | None:
+    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as f:
+        f.write(initial)
+        path = f.name
+    try:
+        if editor_fn is not None:
+            rc = editor_fn(path) or 0
+        else:
+            editor = config.editor or os.environ.get("EDITOR") or "vi"
+            # shlex.split so multi-word editors ("code -w") don't exec a
+            # binary literally named "code -w".
+            rc = subprocess.call([*shlex.split(editor), path])
+        if rc != 0:
+            return None  # editor aborted (e.g. vim :cq) — apply nothing
+        with open(path) as fh:
+            return fh.read()
+    finally:
+        os.unlink(path)
+
+
+def task_to_edit_buffer(task: Task) -> str:
+    buf = (f"title: {task.title}\n"
+           f"project: {task.project or ''}\n"
+           f"due: {task.due or ''}\n"
+           "notes:\n")
+    if task.notes:
+        buf += task.notes.rstrip("\n") + "\n"
+    return buf
+
+
+def apply_edit_buffer(task: Task, text: str) -> dict:
+    changes: dict = {}
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        if line.strip().lower().startswith("notes:"):
+            # Consume-rest: everything below belongs to notes, verbatim.
+            first = line.partition(":")[2].strip()
+            body_lines = ([first] if first else []) + lines[i + 1:]
+            body = "\n".join(body_lines).strip()
+            changes["notes"] = body or None
+            break
+        if ":" not in line:
+            continue
+        key, _, value = line.partition(":")
+        key, value = key.strip(), value.strip()
+        if key in {"title", "project", "due"}:
+            changes[key] = value or None
+    return changes
+
+
+def cmd_edit(args, storage, config, editor_fn=None) -> int:
+    task = resolve_ref(storage, args.ref)
+    if task is None:
+        print(f"No such task: {args.ref}")
+        return 1
+    text = open_in_editor(task_to_edit_buffer(task), config, editor_fn=editor_fn)
+    if text is None:
+        print("Editor exited with an error — no changes applied.")
+        return 1
+    changes = apply_edit_buffer(task, text)
+    if changes.get("due"):
+        normalized = parse_date(changes["due"])
+        if normalized is None:
+            print(f"Invalid date: {changes['due']!r} — no changes applied.")
+            return 1
+        changes["due"] = normalized
+    updated = storage.update(task.id, **changes)
+    print(f"Updated: {updated.title}")
+    return 0
+
+
+def cmd_clear_done(args, storage, config) -> int:
+    pending = len(storage._read(storage.done_path))
+    if pending and not args.yes:
+        answer = input(f"Clear {pending} completed task(s)? [y/N] ").strip().lower()
+        if answer != "y":
+            print("Aborted.")
+            return 0
+    count = storage.clear_done()
+    print(f"Cleared {count} completed task(s).")
+    return 0
+
+
+def _register_edit_cleardone(sub):
+    p_edit = sub.add_parser("edit", help="Edit a task in $EDITOR.")
+    p_edit.add_argument("ref", help="Position (from last list) or task id.")
+    p_edit.set_defaults(func=cmd_edit)
+
+    p_clear = sub.add_parser("clear-done", help="Delete completed-task history.")
+    p_clear.add_argument("-y", "--yes", action="store_true", help="Skip confirmation.")
+    p_clear.set_defaults(func=cmd_clear_done)
+
+
+_SUBCOMMANDS.append(_register_edit_cleardone)
 
 
 if __name__ == "__main__":
