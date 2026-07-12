@@ -214,3 +214,16 @@ def parse_date(token: str, today: date | None = None) -> str | None:
             candidate = date(today.year + 1, month, day)
         return candidate.isoformat()
     return None
+
+
+def parse_capture(text: str, due_flag: str | None = None,
+                  project_flag: str | None = None,
+                  today: date | None = None) -> Task:
+    due: str | None = None
+    if due_flag is not None:
+        due = parse_date(due_flag, today)
+        if due is None:
+            raise ValueError(
+                f"Invalid date: {due_flag!r} "
+                f"(expected YYYY-MM-DD, jul10, today, or tomorrow)")
+    return Task(id="", title=text.strip(), project=project_flag, due=due)
