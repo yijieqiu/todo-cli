@@ -136,3 +136,46 @@ class Storage:
             if t.id == task_id:
                 return t
         return None
+
+    def reorder(self, ordered_ids: list[str]) -> None:
+        by_id = {t.id: t for t in self._read(self.active_path)}
+        self._write(self.active_path, [by_id[i] for i in ordered_ids if i in by_id])
+
+    def remove(self, task_id: str) -> Task | None:
+        active = self._read(self.active_path)
+        removed = next((t for t in active if t.id == task_id), None)
+        if removed is not None:
+            self._write(self.active_path, [t for t in active if t.id != task_id])
+        return removed
+
+    def update(self, task_id: str, **fields) -> Task | None:
+        active = self._read(self.active_path)
+        target = None
+        for t in active:
+            if t.id == task_id:
+                target = t
+                for k, v in fields.items():
+                    if k in {"title", "project", "due", "notes"}:
+                        setattr(t, k, v)
+        if target is not None:
+            self._write(self.active_path, active)
+        return target
+
+    def complete(self, task_id: str) -> Task | None:
+        active = self._read(self.active_path)
+        target = next((t for t in active if t.id == task_id), None)
+        if target is None:
+            return None
+        target.completed_at = now_iso()
+        # Append to done FIRST (crash-safe), then remove from active.
+        self._write(self.done_path, self._read(self.done_path) + [target])
+        self._write(self.active_path, [t for t in active if t.id != task_id])
+        return target
+
+    def clear_done(self) -> int:
+        count = len(self._read(self.done_path))
+        self._write(self.done_path, [])
+        return count
+
+    def get_active(self, task_id: str) -> Task | None:
+        return next((t for t in self._read(self.active_path) if t.id == task_id), None)
