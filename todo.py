@@ -1,6 +1,7 @@
 """todo — a fast, portable personal task tracker (single-file, stdlib only)."""
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import re
@@ -227,3 +228,44 @@ def parse_capture(text: str, due_flag: str | None = None,
                 f"Invalid date: {due_flag!r} "
                 f"(expected YYYY-MM-DD, jul10, today, or tomorrow)")
     return Task(id="", title=text.strip(), project=project_flag, due=due)
+
+
+# Registry of functions that add subparsers; later tasks append to it.
+_SUBCOMMANDS: list = []
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="todo", description="Fast personal task tracker.")
+    sub = parser.add_subparsers(dest="command")
+    for register in _SUBCOMMANDS:
+        register(sub)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    home = todo_home()
+    config = load_config(home)
+    storage = Storage(home)
+    func = getattr(args, "func", None)
+    try:
+        if func is None:
+            # No subcommand: Task 7 wires this to the display flow.
+            if _default_handler is not None:
+                return _default_handler(args, storage, config)
+            parser.print_usage()
+            return 0
+        return func(args, storage, config)
+    except StorageError as e:
+        print(f"error: {e}")
+        return 1
+
+
+# Task 7 sets this to the `top` handler so bare `todo` shows the top N.
+_default_handler = None
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
