@@ -343,5 +343,81 @@ def _register_add(sub):
 _SUBCOMMANDS.append(_register_add)
 
 
+def cmd_done(args, storage, config) -> int:
+    task = resolve_ref(storage, args.ref)
+    if task is None:
+        print(f"No such task: {args.ref}")
+        return 1
+    storage.complete(task.id)
+    print(f"Done: {task.title}")
+    return 0
+
+
+def cmd_rm(args, storage, config) -> int:
+    task = resolve_ref(storage, args.ref)
+    if task is None:
+        print(f"No such task: {args.ref}")
+        return 1
+    if not args.yes:
+        answer = input(f'Delete "{task.title}"? [y/N] ').strip().lower()
+        if answer != "y":
+            print("Aborted.")
+            return 0
+    storage.remove(task.id)
+    print(f"Removed: {task.title}")
+    return 0
+
+
+def cmd_list(args, storage, config) -> int:
+    tasks = storage.list_incomplete()
+    if not tasks:
+        print("No tasks.")
+        write_last_shown(storage.home, [])
+        return 0
+    for i, task in enumerate(tasks, start=1):
+        print(format_task_line(i, task))
+    write_last_shown(storage.home, [t.id for t in tasks])
+    return 0
+
+
+def cmd_show(args, storage, config) -> int:
+    task = resolve_ref(storage, args.ref)
+    if task is None:
+        print(f"No such task: {args.ref}")
+        return 1
+    print(f"[{task.id}] {task.title}")
+    if task.project:
+        print(f"project: {task.project}")
+    if task.due:
+        print(f"due: {task.due}")
+    print(f"created: {task.created_at}")
+    if task.notes:
+        print("notes:")
+        for line in task.notes.splitlines():
+            print(f"  {line}")
+    return 0
+
+
+def _register_done_rm_list(sub):
+    p_done = sub.add_parser("done", help="Mark a task complete (archives it).")
+    p_done.add_argument("ref", help="Position (from last list) or task id.")
+    p_done.set_defaults(func=cmd_done)
+
+    p_rm = sub.add_parser("rm", help="Delete an irrelevant task (no archive).")
+    p_rm.add_argument("ref", help="Position (from last list) or task id.")
+    p_rm.add_argument("-y", "--yes", action="store_true", help="Skip confirmation.")
+    p_rm.set_defaults(func=cmd_rm)
+
+    p_list = sub.add_parser("list", help="Show all incomplete tasks.")
+    p_list.set_defaults(func=cmd_list)
+
+    p_show = sub.add_parser("show", help="Show one task in full, including notes.")
+    p_show.add_argument("ref", help="Position (from last list) or task id.")
+    p_show.set_defaults(func=cmd_show)
+
+
+_SUBCOMMANDS.append(_register_done_rm_list)
+
+
 if __name__ == "__main__":
     raise SystemExit(main())
