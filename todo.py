@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import sys
 import tomllib
 from dataclasses import dataclass, asdict
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 DEFAULT_TOP_N = 3
@@ -179,3 +180,37 @@ class Storage:
 
     def get_active(self, task_id: str) -> Task | None:
         return next((t for t in self._read(self.active_path) if t.id == task_id), None)
+
+
+_MONTHS = {m: i for i, m in enumerate(
+    ["jan", "feb", "mar", "apr", "may", "jun",
+     "jul", "aug", "sep", "oct", "nov", "dec"], start=1)}
+
+
+def parse_date(token: str, today: date | None = None) -> str | None:
+    today = today or date.today()
+    t = token.strip().lower()
+    if not t:
+        return None
+    if t == "today":
+        return today.isoformat()
+    if t == "tomorrow":
+        return (today + timedelta(days=1)).isoformat()
+    # ISO YYYY-MM-DD
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", t):
+        try:
+            return date.fromisoformat(t).isoformat()
+        except ValueError:
+            return None
+    # <monthabbrev><day>, e.g. jul10
+    m = re.fullmatch(r"([a-z]{3})\s*(\d{1,2})", t)
+    if m and m.group(1) in _MONTHS:
+        month, day = _MONTHS[m.group(1)], int(m.group(2))
+        try:
+            candidate = date(today.year, month, day)
+        except ValueError:
+            return None
+        if candidate < today:
+            candidate = date(today.year + 1, month, day)
+        return candidate.isoformat()
+    return None
