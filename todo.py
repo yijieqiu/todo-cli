@@ -267,5 +267,48 @@ def main(argv: list[str] | None = None) -> int:
 _default_handler = None
 
 
+def format_task_line(index: int, task: Task) -> str:
+    parts = [f"{index}. {task.title}"]
+    if task.project:
+        parts.append(f"#{task.project}")
+    if task.due:
+        parts.append(f"due {task.due}")
+    if task.notes:
+        parts.append("+notes")
+    return "   ".join(parts)
+
+
+def write_last_shown(home: Path, ids: list[str]) -> None:
+    (home / ".last_shown.json").write_text(json.dumps(ids))
+
+
+def read_last_shown(home: Path) -> list[str]:
+    path = home / ".last_shown.json"
+    return json.loads(path.read_text()) if path.exists() else []
+
+
+def cmd_top(args, storage, config) -> int:
+    n = getattr(args, "n", None) or config.top_n
+    tasks = storage.list_incomplete()[:n]
+    if not tasks:
+        print("No tasks.")
+        write_last_shown(storage.home, [])
+        return 0
+    for i, task in enumerate(tasks, start=1):
+        print(format_task_line(i, task))
+    write_last_shown(storage.home, [t.id for t in tasks])
+    return 0
+
+
+def _register_top(sub):
+    p = sub.add_parser("top", help="Show the top N highest-priority tasks.")
+    p.add_argument("n", nargs="?", type=int, default=None, help="How many to show.")
+    p.set_defaults(func=cmd_top)
+
+
+_SUBCOMMANDS.append(_register_top)
+_default_handler = cmd_top
+
+
 if __name__ == "__main__":
     raise SystemExit(main())
