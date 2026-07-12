@@ -552,5 +552,72 @@ def _register_edit_cleardone(sub):
 _SUBCOMMANDS.append(_register_edit_cleardone)
 
 
+_PRIORITY_HEADER = (
+    "# Reorder tasks: top line = highest priority. Save to apply.\n"
+    "# Delete a line to DELETE that task. Lines starting with # are ignored.\n"
+    "# Emptying the buffer or exiting non-zero (e.g. :cq) aborts with no changes.\n"
+)
+
+
+def build_priority_buffer(tasks: list[Task]) -> str:
+    lines = [_PRIORITY_HEADER.rstrip("\n")]
+    for t in tasks:
+        parts = [f"{t.id}  {t.title}"]
+        if t.project:
+            parts.append(f"#{t.project}")
+        if t.due:
+            parts.append(f"due {t.due}")
+        lines.append("  ".join(parts))
+    return "\n".join(lines) + "\n"
+
+
+def parse_priority_buffer(text: str) -> list[str]:
+    ids: list[str] = []
+    seen: set[str] = set()
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        token = stripped.split()[0]
+        if token not in seen:
+            seen.add(token)
+            ids.append(token)
+    return ids
+
+
+def cmd_prioritize(args, storage, config, editor_fn=None) -> int:
+    before = storage.list_incomplete()
+    if not before:
+        print("No tasks.")
+        return 0
+    text = open_in_editor(build_priority_buffer(before), config, editor_fn=editor_fn)
+    if text is None:
+        print("Editor exited with an error — no changes applied.")
+        return 1
+    new_ids = parse_priority_buffer(text)
+    if not new_ids:
+        print("Empty buffer — no changes applied. "
+              "(Delete individual lines to delete tasks.)")
+        return 1
+    known = {t.id for t in before}
+    unknown = [i for i in new_ids if i not in known]
+    if unknown:
+        print(f"Unrecognized id(s): {', '.join(unknown)} — no changes applied.")
+        return 1
+    storage.reorder(new_ids)
+    deleted = len(before) - len(new_ids)
+    print(f"Reordered {len(new_ids)} task(s); deleted {deleted}.")
+    return 0
+
+
+def _register_prioritize(sub):
+    p = sub.add_parser("prioritize", aliases=["pri"],
+                       help="Reorder tasks by priority in $EDITOR.")
+    p.set_defaults(func=cmd_prioritize)
+
+
+_SUBCOMMANDS.append(_register_prioritize)
+
+
 if __name__ == "__main__":
     raise SystemExit(main())
