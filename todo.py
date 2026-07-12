@@ -182,6 +182,20 @@ class Storage:
     def get_active(self, task_id: str) -> Task | None:
         return next((t for t in self._read(self.active_path) if t.id == task_id), None)
 
+    def uncomplete(self, task_id: str | None = None) -> Task | None:
+        done = self._read(self.done_path)
+        if task_id is None:
+            target = done[-1] if done else None
+        else:
+            target = next((t for t in done if t.id == task_id), None)
+        if target is None:
+            return None
+        target.completed_at = None
+        # Destination first (crash-safe): append to active, then remove from done.
+        self._write(self.active_path, self._read(self.active_path) + [target])
+        self._write(self.done_path, [t for t in done if t.id != target.id])
+        return target
+
 
 _MONTHS = {m: i for i, m in enumerate(
     ["jan", "feb", "mar", "apr", "may", "jun",
@@ -417,6 +431,26 @@ def _register_done_rm_list(sub):
 
 
 _SUBCOMMANDS.append(_register_done_rm_list)
+
+
+def cmd_undone(args, storage, config) -> int:
+    restored = storage.uncomplete(args.ref)
+    if restored is None:
+        print("Nothing to restore." if args.ref is None
+              else f"No such completed task: {args.ref}")
+        return 1
+    print(f"Restored: {restored.title} (bottom of the list — reprioritize as needed)")
+    return 0
+
+
+def _register_undone(sub):
+    p = sub.add_parser("undone", help="Restore a mistakenly-completed task.")
+    p.add_argument("ref", nargs="?", default=None,
+                   help="Task id (default: most recently completed).")
+    p.set_defaults(func=cmd_undone)
+
+
+_SUBCOMMANDS.append(_register_undone)
 
 
 if __name__ == "__main__":
