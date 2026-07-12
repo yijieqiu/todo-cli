@@ -310,5 +310,38 @@ _SUBCOMMANDS.append(_register_top)
 _default_handler = cmd_top
 
 
+def resolve_ref(storage, ref: str) -> Task | None:
+    if ref.isdigit():
+        ids = read_last_shown(storage.home)
+        pos = int(ref)
+        if 1 <= pos <= len(ids):
+            return storage.get_active(ids[pos - 1])
+        return None
+    return storage.get_active(ref)
+
+
+def cmd_add(args, storage, config) -> int:
+    try:
+        task = parse_capture(args.text, due_flag=args.due,
+                             project_flag=args.project)
+    except ValueError as e:
+        print(str(e))
+        return 1
+    stored = storage.add(task)
+    print(f"Added [{stored.id}] {stored.title}")
+    return 0
+
+
+def _register_add(sub):
+    p = sub.add_parser("add", help="Capture a new task.")
+    p.add_argument("text", help="Task title (stored verbatim).")
+    p.add_argument("--due", default=None)
+    p.add_argument("--project", default=None)
+    p.set_defaults(func=cmd_add)
+
+
+_SUBCOMMANDS.append(_register_add)
+
+
 if __name__ == "__main__":
     raise SystemExit(main())
